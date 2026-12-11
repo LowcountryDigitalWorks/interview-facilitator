@@ -325,35 +325,50 @@ function restoreConnectedHomeControl(button: HTMLButtonElement): void {
 
 /** One Home path for both presentation views; failure keeps the current private boundary. */
 async function leaveForHome(button: HTMLButtonElement, applyPrivateEdits?: () => void): Promise<void> {
-  if (button.disabled || !session) return;
+  if (button.disabled || !button.isConnected || !session || app.inert) return;
+  const origin = session;
+  const originView = view;
+  const originMode = presentationMode;
+  const presenting = isPresentationMode(originMode);
+  const isCurrent = (): boolean => button.isConnected && session === origin
+    && view === originView && presentationMode === originMode;
   button.disabled = true;
   button.setAttribute('aria-busy', 'true');
-  const presenting = isPresentationMode(presentationMode);
+  let locked = false;
   try {
     if (presenting) {
       const confirmed = await confirmExitPresentationForHome();
+      if (!isCurrent()) return;
       if (!confirmed) {
         restoreConnectedHomeControl(button);
         return;
       }
     } else {
       applyPrivateEdits?.();
+      if (!isCurrent()) return;
     }
-    await autosave.flushAndWait(session.sessionId);
+    // Keep this screen stable during the durable write. The coordinator also
+    // drains edits scheduled during an in-flight write (including queued events).
+    app.inert = true;
+    locked = true;
+    await autosave.flushAndWait(origin.sessionId);
+    if (!isCurrent() || autosave.hasPending(origin.sessionId)) return;
     saveError = null;
     saveState = 'saved';
     presentationMode = exitPresentation();
     view = 'home';
     await renderHome();
   } catch (error) {
+    if (!isCurrent()) return;
     saveError = error;
     saveState = 'error';
     updateStateIndicators();
-    if (presenting) restoreConnectedHomeControl(button);
   } finally {
+    if (locked) app.inert = false;
     if (button.isConnected) {
       button.disabled = false;
       button.removeAttribute('aria-busy');
+      if (isCurrent() && (presenting || saveState === 'error')) button.focus();
     }
   }
 }

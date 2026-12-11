@@ -825,3 +825,83 @@ test('database layout upgrade assigns revision metadata to existing pinned 1.2 s
   expect(migrated.revisionId).toMatch(/^[-\w:]+$/);
   expect(migrated.parentRevisionId).toBeNull();
 });
+
+/** Hold the application's first save completion callback, not the native
+ * transaction itself. The native transaction still commits normally. */
+async function holdNextHomeSaveCompletion(page: import('@playwright/test').Page): Promise<void> {
+  await page.evaluate(() => {
+    type HoldWindow = Window & { __ldwReleaseHomeCompletion?: () => void };
+    const target = window as HoldWindow;
+    const prior = IDBDatabase.prototype.transaction;
+    const descriptor = Object.getOwnPropertyDescriptor(IDBTransaction.prototype, 'oncomplete');
+    if (!descriptor?.set) throw new Error('Native transaction completion setter missing.');
+    const nativeSet = descriptor.set;
+    let armed = true;
+    IDBDatabase.prototype.transaction = function (this: IDBDatabase, ...args: Parameters<IDBDatabase['transaction']>) {
+      const tx = prior.apply(this, args);
+      const names = typeof args[0] === 'string' ? [args[0]] : Array.from(args[0]);
+      if (!armed || this.name !== 'ldw-interview-facilitator' || args[1] !== 'readwrite' || !names.includes('sessions')) return tx;
+      armed = false;
+      Object.defineProperty(tx, 'oncomplete', {
+        configurable: true,
+        set(handler: ((this: IDBTransaction, event: Event) => void) | null) {
+          nativeSet.call(tx, handler ? (event: Event) => {
+            target.__ldwReleaseHomeCompletion = () => {
+              delete target.__ldwReleaseHomeCompletion;
+              handler.call(tx, event);
+            };
+          } : null);
+        },
+      });
+      return tx;
+    };
+  });
+}
+
+async function releaseHomeSaveCompletion(page: import('@playwright/test').Page): Promise<void> {
+  await page.evaluate(() => {
+    const target = window as Window & { __ldwReleaseHomeCompletion?: () => void };
+    if (!target.__ldwReleaseHomeCompletion) throw new Error('No held save completion.');
+    target.__ldwReleaseHomeCompletion();
+  });
+}
+
+for (const failLateWrite of [false, true]) {
+  test(`Home drains queued edits under a delayed native save acknowledgement (${failLateWrite ? 'failure and retry' : 'success'})`, async ({ page }) => {
+    const id = `synthetic-home-late-${failLateWrite ? 'fail' : 'ok'}`;
+    const label = 'Synthetic Home Late Edit';
+    await openSeededInterviewOnLastQuestion(page, label, await syntheticSession(id, label));
+    await expect(page.locator('[data-save-indicator]')).toContainText(/^Saved/);
+    await holdNextHomeSaveCompletion(page);
+    await page.locator('#answer').fill('Synthetic first edit');
+    await page.getByRole('button', { name: 'Home', exact: true }).click();
+    await page.waitForFunction(() => typeof (window as Window & { __ldwReleaseHomeCompletion?: () => void }).__ldwReleaseHomeCompletion === 'function');
+    await expect(page.locator('#app')).toHaveAttribute('inert', '');
+    await expect(page.getByRole('button', { name: 'New interview' })).toHaveCount(0);
+    // Inert blocks physical interaction. Dispatch an already queued synthetic
+    // input event to exercise the coordinator's late-generation drain.
+    await page.evaluate(() => {
+      const answer = document.querySelector<HTMLInputElement | HTMLTextAreaElement>('#answer');
+      if (!answer) throw new Error('Answer control missing.');
+      answer.focus();
+      if (document.activeElement === answer) throw new Error('Inert answer accepted focus.');
+      answer.value = 'Synthetic late edit';
+      answer.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    if (failLateWrite) await setIdbFault(page, { blockWrite: true });
+    await releaseHomeSaveCompletion(page);
+    if (failLateWrite) {
+      await expect(page.locator('#app')).not.toHaveAttribute('inert', '');
+      await expect(page.locator('[data-save-alert]')).toContainText('Local save failed');
+      await expect(page.locator('#answer')).toHaveValue('Synthetic late edit');
+      const home = page.getByRole('button', { name: 'Home', exact: true });
+      await expect(home).toBeFocused();
+      expect((await readStoredSession(page, id))?.answers['must-have']?.value).toBe('Synthetic first edit');
+      await setIdbFault(page, { blockWrite: false });
+      await home.click();
+    }
+    await expect(page.getByRole('button', { name: new RegExp(label) })).toBeVisible();
+    await expect(page.locator('#app')).not.toHaveAttribute('inert', '');
+    expect((await readStoredSession(page, id))?.answers['must-have']?.value).toBe('Synthetic late edit');
+  });
+}

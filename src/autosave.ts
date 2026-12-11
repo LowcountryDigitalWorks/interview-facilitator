@@ -108,15 +108,19 @@ export class SessionAutosaveCoordinator<T extends RevisionedSession = InterviewS
       if (live) this.queue(live, {}, 0);
     }
 
-    const pending = this.timers.get(sessionId);
-    if (pending) {
-      clearTimeout(pending.handle);
-      this.timers.delete(sessionId);
-      pending.run();
-    }
+    // Drain every generation scheduled during the previous persist, not
+    // just the tail captured when the flush started.
+    while (this.hasPending(sessionId)) {
+      const pending = this.timers.get(sessionId);
+      if (pending) {
+        clearTimeout(pending.handle);
+        this.timers.delete(sessionId);
+        pending.run();
+      }
 
-    const tail = this.tails.get(sessionId);
-    if (tail) await tail.catch(() => undefined);
+      const tail = this.tails.get(sessionId);
+      if (tail) await tail.catch(() => undefined);
+    }
 
     if (this.errors.has(sessionId)) throw this.errors.get(sessionId);
   }
