@@ -335,6 +335,7 @@ async function leaveForHome(button: HTMLButtonElement, applyPrivateEdits?: () =>
   button.disabled = true;
   button.setAttribute('aria-busy', 'true');
   let locked = false;
+  let renderedHome = false;
   try {
     if (presenting) {
       const confirmed = await confirmExitPresentationForHome();
@@ -358,6 +359,7 @@ async function leaveForHome(button: HTMLButtonElement, applyPrivateEdits?: () =>
     presentationMode = exitPresentation();
     view = 'home';
     await renderHome();
+    renderedHome = true;
   } catch (error) {
     if (!isCurrent()) return;
     saveError = error;
@@ -365,6 +367,9 @@ async function leaveForHome(button: HTMLButtonElement, applyPrivateEdits?: () =>
     updateStateIndicators();
   } finally {
     if (locked) app.inert = false;
+    if (renderedHome && view === 'home' && session === origin) {
+      app.querySelector<HTMLElement>('[data-home-heading]')?.focus();
+    }
     if (button.isConnected) {
       button.disabled = false;
       button.removeAttribute('aria-busy');
@@ -573,7 +578,7 @@ async function renderHome(): Promise<void> {
     <main id="main" class="home-shell">
       <section class="hero-card">
         <p class="eyebrow">Human-led discovery</p>
-        <h1>Keep the conversation natural. Keep the coverage visible.</h1>
+        <h1 data-home-heading tabindex="-1">Keep the conversation natural. Keep the coverage visible.</h1>
         <p>Run a guided interview without turning the call into form filling. Sessions save locally and remain usable without a network after the app is cached.</p>
         <div class="known-preview"><strong>Local data stays local to this browser/app context.</strong><p>On iPhone, adding this site to your Home Screen does not copy interviews saved in Safari. In Safari, export a session JSON file; then open the Home Screen app and use Import session JSON. Changing browsers or devices may also require export and import. JSON files are not encrypted and do not contain complete revision history: keep them private, verify the file opens, and do not clear the original browser data until you have confirmed your copy.</p></div>
         <div class="button-row"><button class="primary" data-action="new" ${storageError ? 'disabled aria-describedby="storage-read-error"' : ''}>New interview</button><button class="secondary" data-action="import" ${storageError ? 'disabled aria-describedby="storage-read-error"' : ''}>Import session JSON</button><button class="secondary" type="button" data-action="check-session-json">Check session JSON (read-only)</button></div>

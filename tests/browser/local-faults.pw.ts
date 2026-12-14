@@ -874,7 +874,9 @@ for (const failLateWrite of [false, true]) {
     await expect(page.locator('[data-save-indicator]')).toContainText(/^Saved/);
     await holdNextHomeSaveCompletion(page);
     await page.locator('#answer').fill('Synthetic first edit');
-    await page.getByRole('button', { name: 'Home', exact: true }).click();
+    const homeEntry = page.getByRole('button', { name: 'Home', exact: true });
+    await homeEntry.focus();
+    await page.keyboard.press('Enter');
     await page.waitForFunction(() => typeof (window as Window & { __ldwReleaseHomeCompletion?: () => void }).__ldwReleaseHomeCompletion === 'function');
     await expect(page.locator('#app')).toHaveAttribute('inert', '');
     await expect(page.getByRole('button', { name: 'New interview' })).toHaveCount(0);
@@ -901,6 +903,7 @@ for (const failLateWrite of [false, true]) {
       await home.click();
     }
     await expect(page.getByRole('button', { name: new RegExp(label) })).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: 'Keep the conversation natural. Keep the coverage visible.' })).toBeFocused();
     await expect(page.locator('#app')).not.toHaveAttribute('inert', '');
     expect((await readStoredSession(page, id))?.answers['must-have']?.value).toBe('Synthetic late edit');
   });
